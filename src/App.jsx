@@ -9,13 +9,45 @@ export default function App() {
   const [authMode, setAuthMode] = useState('login');
   const [authError, setAuthError] = useState('');
 
-  // Quiz Layout States
-  const [questions, setQuestions] = useState([]);
-  const [selectedAnswers, setSelectedAnswers] = useState({}); // { "q-0": [options Selected] }
-  const [confirmedQuestions, setConfirmedQuestions] = useState({}); // { "q-0": true }
+  // Persistent State Initializers: Read directly from hard drive on startup
+  const [questions, setQuestions] = useState(() => {
+    const saved = localStorage.getItem('quiz_shuffled_pool');
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  const [selectedAnswers, setSelectedAnswers] = useState(() => {
+    const saved = localStorage.getItem('quiz_selected_answers');
+    return saved ? JSON.parse(saved) : {};
+  });
+
+  const [confirmedQuestions, setConfirmedQuestions] = useState(() => {
+    const saved = localStorage.getItem('quiz_confirmed_questions');
+    return saved ? JSON.parse(saved) : {};
+  });
+
   const [loading, setLoading] = useState(true);
-  const [examSubmitted, setExamSubmitted] = useState(false);
-  const [finalScore, setFinalScore] = useState(0);
+  const [examSubmitted, setExamSubmitted] = useState(() => {
+    return localStorage.getItem('quiz_exam_submitted') === 'true';
+  });
+  const [finalScore, setFinalScore] = useState(() => {
+    const saved = localStorage.getItem('quiz_final_score');
+    return saved ? parseInt(saved, 10) : 0;
+  });
+
+  // =========================================================
+  // AUTOMATIC BACKGROUND PERSISTENCE MONITORS
+  // =========================================================
+  useEffect(() => {
+    localStorage.setItem('quiz_selected_answers', JSON.stringify(selectedAnswers));
+  }, [selectedAnswers]);
+
+  useEffect(() => {
+    localStorage.setItem('quiz_confirmed_questions', JSON.stringify(confirmedQuestions));
+  }, [confirmedQuestions]);
+
+  useEffect(() => {
+    localStorage.setItem('quiz_shuffled_pool', JSON.stringify(questions));
+  }, [questions]);
 
   // Synchronize authentication listeners
   useEffect(() => {
@@ -40,6 +72,13 @@ export default function App() {
   async function loadQuizSheet() {
     try {
       setLoading(true);
+      
+      // If a saved question layout order already exists on disk, skip network shuffle completely
+      if (questions.length > 0) {
+        console.log("📦 Hydrating active question pool directly from disk cache.");
+        return;
+      }
+
       const { data, error } = await supabase.from('quiz_questions').select('*');
       
       if (error) {
@@ -51,7 +90,8 @@ export default function App() {
           const j = Math.floor(Math.random() * (i + 1));
           [shuffledPool[i], shuffledPool[j]] = [shuffledPool[j], shuffledPool[i]];
         }
-        setQuestions(shuffledPool.slice(0, 100));
+        const initialSlice = shuffledPool.slice(0, 100);
+        setQuestions(initialSlice);
       }
     } catch (err) {
       console.error("Critical execution mapping failure:", err);
@@ -60,35 +100,45 @@ export default function App() {
     }
   }
 
-  // Fault-Tolerant Matcher: Resolves structural letter labels (A, B, C...) 
-  // against variable database headers (correct_answer, correct_answers, answer, etc.)
+  // Clear tracking data cache to allow fresh exam generation
+  function handleClearCacheAndReset() {
+    localStorage.removeItem('quiz_shuffled_pool');
+    localStorage.removeItem('quiz_selected_answers');
+    localStorage.removeItem('quiz_confirmed_questions');
+    localStorage.removeItem('quiz_exam_submitted');
+    localStorage.removeItem('quiz_final_score');
+    
+    setQuestions([]);
+    setSelectedAnswers({});
+    setConfirmedQuestions({});
+    setExamSubmitted(false);
+    setFinalScore(0);
+    
+    window.location.reload();
+  }
+
+  // Fault-Tolerant Matcher
   function isOptionCorrect(q, optionText, optionLabel) {
-    // 1. Dynamic Column Search: Fallback through common naming conventions automatically
     const answerField = q.correct_answer || q.correct_answers || q.answer || q.answers || q.correct;
     if (!answerField) return false;
 
-    // 2. Normalize option values to clean lowercase strings for comparison
     const cleanText = String(optionText).trim().toLowerCase();
     const cleanLabel = String(optionLabel).trim().toLowerCase();
 
-    // Verification check sequence
     const checkMatch = (val) => {
       const cleanVal = String(val).replace(/['"\[\]]/g, '').trim().toLowerCase();
       return cleanVal === cleanText || cleanVal === cleanLabel;
     };
 
-    // Case A: Native Javascript Array
     if (Array.isArray(answerField)) {
       return answerField.some(checkMatch);
     }
 
-    // Case B: Stringified JSON Array notations
     try {
       const parsed = JSON.parse(answerField);
       if (Array.isArray(parsed)) return parsed.some(checkMatch);
     } catch (e) {}
 
-    // Case C: Comma-separated string structures
     if (typeof answerField === 'string') {
       return answerField.split(',').some(checkMatch);
     }
@@ -109,7 +159,6 @@ export default function App() {
     }
   }
 
-  // Handles checking/unchecking multiple options safely via isolated index keys
   function handleSelectOption(questionKey, optionText) {
     if (examSubmitted || confirmedQuestions[questionKey]) return;
 
@@ -123,12 +172,10 @@ export default function App() {
     });
   }
 
-  // Locks selections for a distinct question component container
   function handleConfirmQuestion(questionKey) {
     setConfirmedQuestions(prev => ({ ...prev, [questionKey]: true }));
   }
 
-  // Evaluates complete exam metric scores upon submission hand-in
   async function handleSubmitExam() {
     let scoreTally = 0;
     const finalAutoConfirmMap = { ...confirmedQuestions };
@@ -158,6 +205,9 @@ export default function App() {
     setConfirmedQuestions(finalAutoConfirmMap);
     setFinalScore(scoreTally);
     setExamSubmitted(true);
+
+    localStorage.setItem('quiz_exam_submitted', 'true');
+    localStorage.setItem('quiz_final_score', String(scoreTally));
 
     // Save history performance telemetry package to Supabase user_performance table
     const totalQuestions = questions.length;
@@ -200,7 +250,7 @@ export default function App() {
     );
   }
 
-  if (loading) {
+  if (loading && questions.length === 0) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <p className="text-xl text-indigo-400 font-semibold animate-pulse">Loading your 100-Question Live Exam Sheet...</p>
@@ -218,7 +268,10 @@ export default function App() {
             <h1 className="text-2xl font-bold text-white">📋 Exam 1 Reviewer for ML4T - Gatech</h1>
             <p className="text-sm text-slate-400">User Session: {user.email}</p>
           </div>
-          <button onClick={() => supabase.auth.signOut()} className="px-4 py-2 bg-slate-800 hover:bg-red-900 text-slate-300 hover:text-white text-sm rounded-lg border border-slate-700 transition self-start md:self-auto">Log Out</button>
+          <div className="flex gap-3">
+            <button onClick={handleClearCacheAndReset} className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm rounded-lg border border-slate-700 transition">Reset Exam Pool</button>
+            <button onClick={() => { localStorage.clear(); supabase.auth.signOut(); }} className="px-4 py-2 bg-slate-800 hover:bg-red-900 text-slate-300 hover:text-white text-sm rounded-lg border border-slate-700 transition">Log Out</button>
+          </div>
         </div>
 
         {/* Core evaluation summary module */}
@@ -227,7 +280,7 @@ export default function App() {
             <h2 className="text-4xl font-black text-white">Exam Finished!</h2>
             <p className="text-xl mt-2 font-medium">Evaluated Tally Score: <span className="text-3xl font-black text-yellow-300">{finalScore}</span> / {questions.length}</p>
             <p className="text-lg text-emerald-100">Efficiency Index: {((finalScore / questions.length) * 100).toFixed(1)}%</p>
-            <button onClick={() => window.location.reload()} className="mt-4 px-6 py-2 bg-white text-emerald-900 font-bold rounded-lg shadow hover:bg-slate-100 transition">Regenerate Randomized Test Layout ➔</button>
+            <button onClick={handleClearCacheAndReset} className="mt-4 px-6 py-2 bg-white text-emerald-900 font-bold rounded-lg shadow hover:bg-slate-100 transition">Regenerate Randomized Test Layout ➔</button>
           </div>
         )}
 
@@ -256,8 +309,6 @@ export default function App() {
                     const isObject = typeof option === 'object' && option !== null;
                     const optionText = isObject ? option.text : option;
                     const optionKey = isObject ? option.id : option;
-                    
-                    // Generate alphabetical labels (A, B, C...) matching the UI text prefix order
                     const optionLabel = isObject && option.id ? option.id : String.fromCharCode(65 + optIdx);
 
                     const isSelected = userSelections.includes(optionText);
@@ -271,10 +322,8 @@ export default function App() {
 
                     if (isConfirmed) {
                       if (isCorrect) {
-                        // Correct items always light up emerald green
                         btnStyle = "w-full text-left p-3.5 rounded-xl border-emerald-500 bg-emerald-950 text-emerald-200 font-bold flex justify-between items-center";
                       } else if (isSelected && !isCorrect) {
-                        // Chosen options that are wrong light up crimson red
                         btnStyle = "w-full text-left p-3.5 rounded-xl border-red-500 bg-red-950 text-red-200 font-bold flex justify-between items-center";
                       }
                     }
